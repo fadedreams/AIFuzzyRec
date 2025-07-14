@@ -1,0 +1,9 @@
+*.pyc pycache/ *.pyo *.pyd .Python env/ venv/ ENV/ env.bak/ venv.bak/ *.egg-info/ dist/ build/ *.whl
+__pycache_/
+purchases.db custom.db
+*.log
+.idea/ .vscode/ *.sublime-project *.sublime-workspace
+.DS_Store Thumbs.db
+.coverage coverage.xml *.cache pytest_cache/
+*.swp *.bak *.tmp
+venv/
