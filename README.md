@@ -1,67 +1,78 @@
 # AIFuzzyRec
 
-A Python library for generating AI-powered item recommendations using fuzzy logic and SQLite databases. AIFuzzyRec leverages fuzzy set theory and artificial intelligence to compute item similarities based on user-item interactions, providing flexible and AI-enhanced recommendations for applications like e-commerce, content platforms, or personalized systems.
+A Python library that uses fuzzy logic to generate item recommendations from user-item interaction data in SQLite databases.
 
 ## Features
-- Fuzzy Logic-Based Recommendations: Uses fuzzy membership functions to compute item similarities, allowing nuanced recommendation scores.
-
-- Flexible Database Schema: Supports any SQLite database with user-item interaction data, with customizable table and column names.
-
-- Context Manager Support: Ensures automatic cleanup of database connections using Python's with statement.
-
-- Configurable Fuzzy Weights: Adjust weights for low, medium, and high similarity to fine-tune recommendation behavior.
-
-- Error Handling: Robust handling of invalid user/item IDs and empty databases.
-
-- Logging: Optional logging of recommendations to a file for debugging and analysis.
-
-- Easy Integration: Lightweight and compatible with Python 3.6+.
+- Fuzzy logic-based similarity scores
+- Works with any SQLite table of user-item interactions (custom table and column names)
+- Context manager support for automatic cleanup
+- Configurable fuzzy weights for low, medium and high similarity
+- Clear errors for bad configuration; empty results for unknown user/item IDs
+- Optional per-instance file logging (does not touch your root logger)
 
 ## Installation
 
-Install AIFuzzyRec using pip:
+From PyPI:
 ```
 pip install ai-fuzzy-rec
 ```
-Or, if using Poetry, add it to your project:
+With Poetry:
 ```
 poetry add ai-fuzzy-rec
 ```
-### Requirements
-Python >= 3.6
-pandas >= 2.0.0
-scikit-fuzzy >= 0.4.2
-numpy >= 1.25.0
-scipy >= 1.10.0
-packaging >= 21.3
 
-## Usage
+**Requirements:** Python >= 3.9, pandas >= 2.0.0, scikit-fuzzy >= 0.4.2, numpy >= 1.25.0, scipy >= 1.10.0, packaging >= 21.3
 
-### Basic Example
+### Development setup
 
-Generate recommendations using a SQLite database (purchases.db) containing user-item interactions:
+With Poetry:
 ```
+poetry install
+```
+Or with a plain virtual environment (needed on distros like Manjaro/Arch, where the system Python is externally managed):
+```
+python -m venv .venv
+source .venv/bin/activate
+pip install pandas scikit-fuzzy numpy scipy packaging pytest
+pip install -e .
+```
+
+## Quick start
+
+Create the sample database:
+```
+python create_database.py
+```
+Then run:
+```python
 from ai_fuzzy_rec import FuzzyRecommender
 
-# Initialize with default settings
 with FuzzyRecommender(db_path='purchases.db') as recommender:
-    # Recommend items similar to item ID 2
-    item_rec = recommender.recommend_items_for_item(2, top_n=3)
-    print(f"Items recommended for item 2: {[(item, round(score, 3)) for item, score in item_rec]}")
+    # Items similar to item 2
+    print(recommender.recommend_items_for_item(2, top_n=3))
 
-    # Recommend items for user ID 1
-    user_rec = recommender.recommend_items_for_user(1, top_n=3)
-    print(f"Items recommended for user 1: {[(item, round(score, 3)) for item, score in user_rec]}")
+    # Items recommended for user 1
+    print(recommender.recommend_items_for_user(1, top_n=3))
 ```
-Expected Output:
+Expected output with the sample database:
 ```
-Items recommended for item 2: [(3, 0.5), (4, 0.5), (1, 0.5)]
-Items recommended for user 1: [(4, 1.0), (5, 0.5)]
+[(1, 0.5), (3, 0.5), (4, 0.3)]
+[(4, 1.1), (5, 0.3)]
 ```
-### Custom Schema and Parameters
+Each result is an `(item_id, score)` pair. Ties are broken by item ID, so results are deterministic. User scores are the sum of similarities across the user's items, so they can exceed 1.
 
-Use a custom database schema and adjust fuzzy weights:
-```
+## How it works
+
+1. **Co-occurrence:** for every pair of items, count how many users interacted with both.
+2. **Fuzzy membership:** each count is mapped to low, medium and high membership degrees using triangular membership functions scaled to the largest count in the data.
+3. **Weighted score:** the three memberships are combined using `fuzzy_weights` (low, medium, high) into a single similarity score per item pair.
+4. **Recommend:**
+   - `recommend_items_for_item` returns the items with the highest score against the given item.
+   - `recommend_items_for_user` sums the scores across all items the user has, excludes items they already have, and returns the top results.
+
+## Custom schema and weights
+
+```python
 from ai_fuzzy_rec import FuzzyRecommender
 
 with FuzzyRecommender(
@@ -69,51 +80,56 @@ with FuzzyRecommender(
     table_name='orders',
     user_col='customer_id',
     item_col='product_id',
-    fuzzy_weights=(0.1, 0.4, 0.5),  # Emphasize high similarity
-    log_file='custom_recommendations.log'
+    fuzzy_weights=(0.1, 0.4, 0.5),   # low, medium, high: non-negative numbers
+    log_file='custom_recommendations.log',
 ) as recommender:
-    item_rec = recommender.recommend_items_for_item(2, top_n=2)
-    print(f"Top 2 items for item 2: {item_rec}")
+    print(recommender.recommend_items_for_item(2, top_n=2))
 ```
-### Database Setup
 
-Create a SQLite database with user-item interactions:
-```
-import sqlite3
+## API
 
-# Create a sample database
-conn = sqlite3.connect('purchases.db')
-cursor = conn.cursor()
-cursor.execute('''CREATE TABLE IF NOT EXISTS purchases
-                 (user_id INTEGER, item_id INTEGER)''')
-# Insert sample data
-data = [(1, 1), (1, 2), (1, 3), (2, 2), (2, 3), (2, 4),
-        (3, 3), (3, 4), (3, 5), (4, 1), (4, 4), (5, 1), (5, 2)]
-cursor.executemany('INSERT INTO purchases VALUES (?, ?)', data)
-conn.commit()
-conn.close()
-```
-### Testing
+`FuzzyRecommender(db_path, table_name='purchases', user_col='user_id', item_col='item_id', fuzzy_weights=(0.2, 0.3, 0.5), log_file='recommendations.log', enable_logging=True)`
 
-Run tests to verify functionality:
+| Method | Description |
+|---|---|
+| `recommend_items_for_item(item_id, top_n=3)` | Top `top_n` items most similar to `item_id`. Returns `[]` if the item is unknown. |
+| `recommend_items_for_user(user_id, top_n=3)` | Top `top_n` items for a user, excluding items they already have. Returns `[]` if the user is unknown. |
+| `calculate_fuzzy_item_similarity()` | Computes and caches the item-item similarity map. Called automatically on first use. |
+| `refresh()` | Recomputes similarities after the database has changed. |
+| `close()` | Closes the database connection (called automatically by `with`). |
+
+## Notes
+- The database file must already exist. A missing path raises `FileNotFoundError` instead of silently creating an empty database.
+- Table and column names may only contain letters, digits and underscores.
+- A wrong table or column name raises an error rather than returning empty results.
+- Similarities are cached. Call `refresh()` if your data changes while the recommender is open.
+- Pass `enable_logging=False` to skip writing a log file.
+
+## Testing
+
 ```
 poetry run pytest
 ```
-This executes tests in tests/test_ai_fuzzy_rec.py, ensuring recommendations and error handling work as expected.
-
-### Project Structure
+or, inside an activated virtual environment:
 ```
-/home/m/pyprj/
+pytest
+```
+Tests build their own temporary databases, so no `purchases.db` is needed.
+
+## Project structure
+
+```
 ├── ai_fuzzy_rec/
 │   ├── __init__.py
-│   ├── ai_fuzzy_rec.py
+│   └── ai_fuzzy_rec.py
 ├── create_database.py
-├── purchases.db
 ├── pyproject.toml
 ├── README.md
 ├── LICENSE
-├── test_recommender.py
 └── tests/
     └── test_ai_fuzzy_rec.py
-
 ```
+
+## License
+
+MIT
