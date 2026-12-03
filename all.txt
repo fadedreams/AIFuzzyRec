@@ -1,0 +1,456 @@
+=== ./README.md ===
+
+# AIFuzzyRec
+
+A Python library for generating AI-powered item recommendations using fuzzy logic and SQLite databases. AIFuzzyRec leverages fuzzy set theory and artificial intelligence to compute item similarities based on user-item interactions, providing flexible and AI-enhanced recommendations for applications like e-commerce, content platforms, or personalized systems.
+
+## Features
+- Fuzzy Logic-Based Recommendations: Uses fuzzy membership functions to compute item similarities, allowing nuanced recommendation scores.
+
+- Flexible Database Schema: Supports any SQLite database with user-item interaction data, with customizable table and column names.
+
+- Context Manager Support: Ensures automatic cleanup of database connections using Python's with statement.
+
+- Configurable Fuzzy Weights: Adjust weights for low, medium, and high similarity to fine-tune recommendation behavior.
+
+- Error Handling: Robust handling of invalid user/item IDs and empty databases.
+
+- Logging: Optional logging of recommendations to a file for debugging and analysis.
+
+- Easy Integration: Lightweight and compatible with Python 3.6+.
+
+## Installation
+
+Install AIFuzzyRec using pip:
+```
+pip install ai-fuzzy-rec
+```
+Or, if using Poetry, add it to your project:
+```
+poetry add ai-fuzzy-rec
+```
+### Requirements
+Python >= 3.6
+pandas >= 2.0.0
+scikit-fuzzy >= 0.4.2
+numpy >= 1.25.0
+scipy >= 1.10.0
+packaging >= 21.3
+
+## Usage
+
+### Basic Example
+
+Generate recommendations using a SQLite database (purchases.db) containing user-item interactions:
+```
+from ai_fuzzy_rec import FuzzyRecommender
+
+# Initialize with default settings
+with FuzzyRecommender(db_path='purchases.db') as recommender:
+    # Recommend items similar to item ID 2
+    item_rec = recommender.recommend_items_for_item(2, top_n=3)
+    print(f"Items recommended for item 2: {[(item, round(score, 3)) for item, score in item_rec]}")
+
+    # Recommend items for user ID 1
+    user_rec = recommender.recommend_items_for_user(1, top_n=3)
+    print(f"Items recommended for user 1: {[(item, round(score, 3)) for item, score in user_rec]}")
+```
+Expected Output:
+```
+Items recommended for item 2: [(3, 0.5), (4, 0.5), (1, 0.5)]
+Items recommended for user 1: [(4, 1.0), (5, 0.5)]
+```
+### Custom Schema and Parameters
+
+Use a custom database schema and adjust fuzzy weights:
+```
+from ai_fuzzy_rec import FuzzyRecommender
+
+with FuzzyRecommender(
+    db_path='custom.db',
+    table_name='orders',
+    user_col='customer_id',
+    item_col='product_id',
+    fuzzy_weights=(0.1, 0.4, 0.5),  # Emphasize high similarity
+    log_file='custom_recommendations.log'
+) as recommender:
+    item_rec = recommender.recommend_items_for_item(2, top_n=2)
+    print(f"Top 2 items for item 2: {item_rec}")
+```
+### Database Setup
+
+Create a SQLite database with user-item interactions:
+```
+import sqlite3
+
+# Create a sample database
+conn = sqlite3.connect('purchases.db')
+cursor = conn.cursor()
+cursor.execute('''CREATE TABLE IF NOT EXISTS purchases
+                 (user_id INTEGER, item_id INTEGER)''')
+# Insert sample data
+data = [(1, 1), (1, 2), (1, 3), (2, 2), (2, 3), (2, 4),
+        (3, 3), (3, 4), (3, 5), (4, 1), (4, 4), (5, 1), (5, 2)]
+cursor.executemany('INSERT INTO purchases VALUES (?, ?)', data)
+conn.commit()
+conn.close()
+```
+### Testing
+
+Run tests to verify functionality:
+```
+poetry run pytest
+```
+This executes tests in tests/test_ai_fuzzy_rec.py, ensuring recommendations and error handling work as expected.
+
+### Project Structure
+```
+/home/m/pyprj/
+├── ai_fuzzy_rec/
+│   ├── __init__.py
+│   ├── ai_fuzzy_rec.py
+├── create_database.py
+├── purchases.db
+├── pyproject.toml
+├── README.md
+├── LICENSE
+├── test_recommender.py
+└── tests/
+    └── test_ai_fuzzy_rec.py
+
+```
+
+
+
+=== ./ai_fuzzy_rec/__init__.py ===
+
+from .ai_fuzzy_rec import FuzzyRecommender
+
+
+
+=== ./ai_fuzzy_rec/ai_fuzzy_rec.py ===
+
+import sqlite3
+import pandas as pd
+import numpy as np
+import skfuzzy as fuzz
+from collections import defaultdict
+import itertools
+import logging
+from datetime import datetime
+
+class FuzzyRecommender:
+    """A class for fuzzy logic-based item recommendations from a SQLite database."""
+    
+    def __init__(
+        self,
+        db_path,
+        table_name='purchases',
+        user_col='user_id',
+        item_col='item_id',
+        fuzzy_weights=(0.2, 0.3, 0.5),
+        log_file='recommendations.log',
+        enable_logging=True
+    ):
+        """
+        Initialize the recommender with database and fuzzy logic parameters.
+        
+        Args:
+            db_path (str): Path to the SQLite database file.
+            table_name (str): Name of the table containing user-item interactions.
+            user_col (str): Name of the column for user IDs.
+            item_col (str): Name of the column for item IDs.
+            fuzzy_weights (tuple): Weights for low, medium, high fuzzy memberships (default: (0.2, 0.3, 0.5)).
+            log_file (str): Path to the log file (default: 'recommendations.log').
+            enable_logging (bool): Whether to enable logging (default: True).
+        """
+        self.db_path = db_path
+        self.table_name = table_name
+        self.user_col = user_col
+        self.item_col = item_col
+        self.fuzzy_weights = fuzzy_weights
+        self.log_file = log_file
+        self.enable_logging = enable_logging
+        self.conn = None
+        self.cursor = None
+        self.fuzzy_similarity = None
+        
+        # Set up logging
+        if self.enable_logging:
+            logging.basicConfig(
+                filename=self.log_file,
+                level=logging.INFO,
+                format='%(asctime)s - %(message)s',
+                datefmt='%Y-%m-%d %H:%M:%S'
+            )
+        
+        # Connect to database
+        self._connect()
+
+    def _connect(self):
+        """Connect to the SQLite database."""
+        try:
+            self.conn = sqlite3.connect(self.db_path)
+            self.cursor = self.conn.cursor()
+        except sqlite3.Error as e:
+            print(f"Error connecting to database: {e}")
+            if self.enable_logging:
+                logging.error(f"Database connection failed: {e}")
+            raise
+
+    def calculate_fuzzy_item_similarity(self):
+        """Calculate fuzzy item similarity based on co-occurrence."""
+        try:
+            # Load data into a pandas DataFrame
+            query = f'SELECT {self.user_col}, {self.item_col} FROM {self.table_name}'
+            df = pd.read_sql_query(query, self.conn)
+            
+            # Check if database is empty
+            if df.empty:
+                print("Warning: Database is empty. No recommendations possible.")
+                if self.enable_logging:
+                    logging.warning("Database is empty. No recommendations generated.")
+                return defaultdict(lambda: defaultdict(float))
+            
+            # Create co-occurrence counts
+            co_occurrence = defaultdict(lambda: defaultdict(int))
+            for user, group in df.groupby(self.user_col):
+                items = group[self.item_col].tolist()
+                for item1, item2 in itertools.combinations(items, 2):
+                    co_occurrence[item1][item2] += 1
+                    co_occurrence[item2][item1] += 1
+            
+            # Normalize co-occurrence to [0, 1] for fuzzy membership
+            max_co_occurrence = max(max(counts.values()) for counts in co_occurrence.values()) if co_occurrence else 1
+            fuzzy_similarity = defaultdict(lambda: defaultdict(float))
+            
+            # Define fuzzy membership functions
+            x_co = np.arange(0, max_co_occurrence + 1, 1)
+            low = fuzz.trimf(x_co, [0, 0, max_co_occurrence / 2])  # Low similarity
+            medium = fuzz.trimf(x_co, [0, max_co_occurrence / 2, max_co_occurrence])  # Medium similarity
+            high = fuzz.trimf(x_co, [max_co_occurrence / 2, max_co_occurrence, max_co_occurrence])  # High similarity
+            
+            # Apply fuzzy membership to co-occurrence counts
+            for item1 in co_occurrence:
+                for item2, count in co_occurrence[item1].items():
+                    low_mem = fuzz.interp_membership(x_co, low, count)
+                    med_mem = fuzz.interp_membership(x_co, medium, count)
+                    high_mem = fuzz.interp_membership(x_co, high, count)
+                    # Combine memberships with user-specified weights
+                    fuzzy_similarity[item1][item2] = (
+                        self.fuzzy_weights[0] * low_mem +
+                        self.fuzzy_weights[1] * med_mem +
+                        self.fuzzy_weights[2] * high_mem
+                    )
+            
+            self.fuzzy_similarity = fuzzy_similarity
+            return fuzzy_similarity
+        except sqlite3.Error as e:
+            print(f"Error accessing database: {e}")
+            if self.enable_logging:
+                logging.error(f"Database query failed in calculate_fuzzy_item_similarity: {e}")
+            return defaultdict(lambda: defaultdict(float))
+
+    def recommend_items_for_item(self, item_id, top_n=3):
+        """Recommend items based on a given item ID."""
+        if self.fuzzy_similarity is None:
+            self.calculate_fuzzy_item_similarity()
+        
+        # Check if item_id exists in the database
+        query = f'SELECT DISTINCT {self.item_col} FROM {self.table_name} WHERE {self.item_col} = ?'
+        self.cursor.execute(query, (item_id,))
+        if not self.cursor.fetchone():
+            print(f"Error: Item ID {item_id} not found in the database.")
+            if self.enable_logging:
+                logging.error(f"Item ID {item_id} not found in the database.")
+            return []
+        
+        if item_id not in self.fuzzy_similarity:
+            print(f"Warning: No similarity data for item ID {item_id}.")
+            if self.enable_logging:
+                logging.warning(f"No similarity data for item ID {item_id}.")
+            return []
+        
+        # Sort items by fuzzy similarity score
+        recommendations = sorted(
+            self.fuzzy_similarity[item_id].items(),
+            key=lambda x: x[1],
+            reverse=True
+        )
+        
+        # Return top N items with scores
+        top_recommendations = recommendations[:top_n]
+        if self.enable_logging:
+            logging.info(f"Recommendations for item {item_id}: {top_recommendations}")
+        return top_recommendations
+
+    def recommend_items_for_user(self, user_id, top_n=3):
+        """Recommend items for a user based on their purchased items."""
+        if self.fuzzy_similarity is None:
+            self.calculate_fuzzy_item_similarity()
+        
+        # Check if user_id exists in the database
+        query = f'SELECT DISTINCT {self.user_col} FROM {self.table_name} WHERE {self.user_col} = ?'
+        self.cursor.execute(query, (user_id,))
+        if not self.cursor.fetchone():
+            print(f"Error: User ID {user_id} not found in the database.")
+            if self.enable_logging:
+                logging.error(f"User ID {user_id} not found in the database.")
+            return []
+        
+        # Get items the user has already purchased
+        try:
+            query = f'SELECT {self.item_col} FROM {self.table_name} WHERE {self.user_col} = ?'
+            user_items = pd.read_sql_query(query, self.conn, params=(user_id,))[self.item_col].tolist()
+        except sqlite3.Error as e:
+            print(f"Error querying user purchases: {e}")
+            if self.enable_logging:
+                logging.error(f"Database query failed for user {user_id}: {e}")
+            return []
+        
+        if not user_items:
+            print(f"Warning: User ID {user_id} has no purchases.")
+            if self.enable_logging:
+                logging.warning(f"User ID {user_id} has no purchases.")
+            return []
+        
+        # Collect recommendations based on all items the user has
+        recommendations = defaultdict(float)
+        for item in user_items:
+            for rec_item, score in self.fuzzy_similarity[item].items():
+                if rec_item not in user_items:  # Exclude items already purchased
+                    recommendations[rec_item] += score
+        
+        # Sort recommendations by total fuzzy similarity score
+        sorted_recommendations = sorted(
+            recommendations.items(),
+            key=lambda x: x[1],
+            reverse=True
+        )
+        
+        # Return top N items with scores
+        top_recommendations = sorted_recommendations[:top_n]
+        if self.enable_logging:
+            logging.info(f"Recommendations for user {user_id}: {top_recommendations}")
+        return top_recommendations
+
+    def close(self):
+        """Close the database connection."""
+        if self.conn:
+            self.conn.close()
+            self.conn = None
+            self.cursor = None
+            if self.enable_logging:
+                logging.info("Database connection closed.")
+
+    def __enter__(self):
+        """Support context manager for automatic connection handling."""
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        """Close connection when exiting context manager."""
+        self.close()
+
+
+
+=== ./pyproject.toml ===
+
+[tool.poetry]
+name = "ai-fuzzy-rec"
+version = "0.1.0"
+description = "An AI-enhanced fuzzy logic-based item recommendation system for SQLite databases."
+authors = [
+    { name = "fadedreams7", email = "fadedreams7@gmail.com" }
+]
+license = "MIT"
+readme = "README.md"
+homepage = "https://github.com/fadedreams/ai-fuzzy-rec"
+repository = "https://github.com/fadedreams/ai-fuzzy-rec"
+keywords = ["fuzzy logic", "recommender system", "ai", "sqlite", "recommendations"]
+classifiers = [
+    "Environment :: Console",
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence"
+]
+include = [
+    "LICENSE",
+    "README.md"
+]
+
+[tool.poetry.dependencies]
+python = ">=3.6"
+pandas = ">=2.0.0"
+scikit-fuzzy = ">=0.4.2"
+numpy = ">=1.25.0"
+scipy = ">=1.10.0"
+packaging = ">=21.3"
+
+[tool.poetry.dev-dependencies]
+pytest = "^7.0"
+
+[build-system]
+requires = ["poetry-core>=1.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+
+
+=== ./tests/create_database.py ===
+
+import sqlite3
+
+# Connect to SQLite database (file-based)
+conn = sqlite3.connect('purchases.db')
+cursor = conn.cursor()
+
+# Create sample table for user-item interactions
+cursor.execute('''
+    CREATE TABLE IF NOT EXISTS purchases (
+        user_id INTEGER,
+        item_id INTEGER
+    )
+''')
+
+# Insert sample data (user_id, item_id)
+sample_data = [
+    (1, 1), (1, 2), (1, 3),  # User 1 bought items 1, 2, 3
+    (2, 2), (2, 3), (2, 4),  # User 2 bought items 2, 3, 4
+    (3, 1), (3, 3), (3, 5),  # User 3 bought items 1, 3, 5
+    (4, 2), (4, 4), (4, 5),  # User 4 bought items 2, 4, 5
+    (5, 1), (5, 2), (5, 4)   # User 5 bought items 1, 2, 4
+]
+cursor.executemany('INSERT OR IGNORE INTO purchases VALUES (?, ?)', sample_data)
+conn.commit()
+
+# Close the database connection
+conn.close()
+
+print("Database 'purchases.db' created and populated successfully.")
+
+
+
+=== ./tests/test_ai_fuzzy_rec.py ===
+
+import pytest
+from ai_fuzzy_rec import FuzzyRecommender
+
+def test_recommend_items_for_item():
+    with FuzzyRecommender(db_path='purchases.db') as recommender:
+        recs = recommender.recommend_items_for_item(2, top_n=3)
+        assert len(recs) <= 3
+        assert all(isinstance(rec, tuple) and len(rec) == 2 for rec in recs)
+
+def test_recommend_items_for_user():
+    with FuzzyRecommender(db_path='purchases.db') as recommender:
+        recs = recommender.recommend_items_for_user(1, top_n=3)
+        assert len(recs) <= 3
+        assert all(isinstance(rec, tuple) and len(rec) == 2 for rec in recs)
+
+def test_invalid_ids():
+    with FuzzyRecommender(db_path='purchases.db') as recommender:
+        assert recommender.recommend_items_for_item(999) == []
+        assert recommender.recommend_items_for_user(999) == []
+
+
+
